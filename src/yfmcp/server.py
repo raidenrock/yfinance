@@ -20,8 +20,20 @@ from yfmcp.types import TopType
 from yfmcp.utils import create_error_response
 from yfmcp.utils import dump_json
 
+import os
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route, Mount
+
 # https://github.com/jlowin/fastmcp/issues/81#issuecomment-2714245145
-mcp = FastMCP("yfinance_mcp", log_level="ERROR")
+mcp = FastMCP("yfinance_mcp",
+            log_level="ERROR",
+            stateless_http=True,
+            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    )
 
 
 @mcp.tool(
@@ -612,6 +624,47 @@ async def get_price_history(
 
     return generate_chart(symbol=symbol, df=df, chart_type=chart_type)
 
+# add warm endpoint for scheduler
+async def warm_endpoint(request):
+    return Response("Warmed", status_code=200)
+
+# 1. Simple Auth Middleware (Allows root "/" for warming)
+class StaticTokenAuthMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        # Only handle HTTP requests
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        # 1. Allow Warming (Root path)
+        if scope["path"] == "/":
+            return await self.app(scope, receive, send)
+
+        # 2. Extract Headers manually (Safely)
+        headers = dict(scope.get("headers", []))
+        # Headers are bytes in ASGI, so we decode them
+        auth_header = headers.get(b"authorization", b"").decode("utf-8")
+        
+        # 3. Verify Token
+        secret_token = os.environ.get("MCP_TOKEN")
+        if not auth_header or auth_header != f"Bearer {secret_token}":
+            response = JSONResponse({"error": "Unauthorized"}, status_code=401)
+            return await response(scope, receive, send)
+
+        # 4. Pass through to app
+        return await self.app(scope, receive, send)
+
+# 2. The App (Standard SSE Transport)
+# This works with the OLD library version, so no Docker updates needed.
+app = Starlette(
+    routes=[
+        Route("/", endpoint=warm_endpoint),
+        Mount("/sse", app=mcp.sse_app()), 
+    ],
+    middleware=[Middleware(StaticTokenAuthMiddleware)]
+)
 
 def main() -> None:
     mcp.run()

@@ -9,6 +9,8 @@ dependencies = [
     "loguru>=0.7.3",
     "mcp[cli]>=1.6.0",
     "mplfinance>=0.12.9",
+    "starlette>=0.50.0",
+    "uvicorn>=0.40.0",
     "yfinance>=1.0",
 ]
 
